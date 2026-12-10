@@ -1,38 +1,182 @@
 ---
-title: "EDA"
+title: "Final Paper"
 format: typst
 editor: visual
-author: "Terrence Steele"
+author: "Terrence Steele, Kaitlyn Zeigler, Talon Brewer"
 ---
 
-## Quarto
+## Introduction and Data Background
 
-Quarto enables you to weave together content and executable code into a finished document. To learn more about Quarto see <https://quarto.org>.
+The global aviation industry generates billions of dollars annually for the economy and is heavily integrated into many aspects of the modern world. The industry is impacted by a large variety of different factors, demonstrates trends/changes over time, and is thoroughly documented, making it a great study for a data scientist. Our project's five-file dataset (nearly 2,200 rows) comes from Kaggle (https://www.kaggle.com/datasets/nihalshaikhanalyst/global-aviation-industry-2010-2026), and provides detailed information on several different facets of global aviation: airline financials, fleet orders, passenger traffic, route performance, and aviation incidents. This data covers the timeframe from 2010 to 2026 and was compiled from several different sources, notably including Boeing and Airbus orders/delivery reports, NTSB reports, IATA/ICAO traffic statistics, and FAA/EASA notices. Since the vast size of this data is beyond the scope of this project, we will focus mainly on the first two files, looking at financial patterns and fleet orders.
 
-## Running Code
+## Goals and Questions
 
-When you click the **Render** button a document will be generated that includes both content and the output of embedded code. You can embed code like this:
+Since the data for this topic is so extensive, we created three key questions to guide our analysis and modeling. The questions are as follows:
+1. How much did COVID affect airlines (by region and business model), and how fast did they recover?
+2. Can we predict an airline's operating income using linear regression and XGBoost?
+3. Which aircraft maker and family carries the most order risk?
+
+Since the first question doesn't require any prediction/classification and is more focused on breaking down patterns within the data, this will be the focus of our EDA. For the second question, we will use Linear Regression and XGBoost models to complete a regression prediction. And finally since the third question is a classification problem, we will use a Random Forest model to compare Boeing, Airbus, and COMAC and test whether we can flag years with negative net worth.
+
+#Question #1 (EDA):
+
+To answer this question, we will solely be working with the airline_financials file, which fortunately requires little preprocessing for this specific task. There are no NA values that need to be taken care of nor data reshaping. The main issue is that one of the airlines (Riyadh) only has data from 2023-2026, and so it will have to be ignored for a few of the graphs (since we have no pre-pandemic information to compare it to).
 
 ```{r}
 library("tidyverse")
-library("tidymodel")
-#library("tidyverse")
-#library("tidyverse")
+
+financials <- read.csv("airline_financials.csv")
+theme_set(theme_bw())
+
+financials |> 
+  filter(airline_name != "Riyadh Air") |> 
+  ggplot(aes(x = year, y = operating_income_usd_bn, color = airline_name)) + 
+  geom_line() +
+  geom_point() + labs(x="Year", y="Operating Income (USD in Billions)", 
+                      color="Airline", title="Airline Income (2010-2026)")
+
+financials <- financials |> 
+  filter(airline_name != "Riyadh Air") |> 
+  group_by(year) |> 
+  mutate("Avg_Income" = mean(operating_income_usd_bn)) |> 
+  ungroup()
+
+financials |> 
+  ggplot(aes(x=year)) + geom_line(aes(y=operating_income_usd_bn, group=airline_name), color="grey", alpha=0.7) + 
+  geom_line(aes(y=Avg_Income), color="red") + 
+  geom_point(data= data.frame(year=2019, Avg_Income=1.095), aes(y=Avg_Income), color="red", size=2) +
+  geom_text(data= data.frame(year=2019, Avg_Income=1.095), aes(y=Avg_Income, label=Avg_Income), nudge_y=0.5) + 
+  geom_point(data= data.frame(year=2020, Avg_Income=-2.47), aes(y=Avg_Income), color="red", size=2) +
+  geom_text(data= data.frame(year=2020, Avg_Income=-2.47), aes(y=Avg_Income, label=Avg_Income), nudge_y=-0.5) +
+  labs(x="Year", y="Operating Income (USD in Billions)", title="Average Airline Income (2010-2026)")
+
 ```
+To begin the analysis, we began by plotting the Operating Income for each airline for every year in the data, and the graph clearly shows how every single airline decreased going from 2019 to 2020 (due to the Pandemic). In fact, most of the airlines have a negative income since maintenance and other costs were larger than the very little profit being made as most flights were shut down. Since this first graph is rather messy with 29 different airlines, we plotted another that shows the average income for all the airlines per year and it demonstrates a similar sizeable drop from 2019 to 2020 (going from about 1 billion in income to negative 2 billion).
 
-Looking at the Data
-
+We next wanted to focus on financials after the pandemic and how quickly airlines were able to recover. To do this, we determined the first year that each airline was able to regain an income of equal or greater size to its 2019 value. As seen in the bar graph below, it took 25 of the 29 airlines 3 years to reach this point of recovery. Interestingly, after recovering their losses, several of the airlines continued to increase their income over the next few years. The second bar graph counts the peak year for each airline, and for 24 of them, this peak occurred after the pandemic. So while COVID definitely had a short-term negative impact on airline income, it didn't hinder profits in the long term.
 ```{r}
-financials = read.csv("/cloud/project/airline_financials.csv")
-financials
-orders = read.csv("/cloud/project/fleet_orders.csv")
-orders
-incidents = read.csv("/cloud/project/aviation_incidents.csv")
-incidents
-traffic = read.csv("/cloud/project/passenger_traffic.csv")
-traffic
-route = read.csv("/cloud/project/route_performance.csv")
-route
-```
+financials |>
+  #Remove Riyadh since it has no pre-pandemic information
+  filter(airline_name != "Riyadh Air") |> 
+  group_by(airline_name) |>
+  mutate(`2019_Income` = operating_income_usd_bn[year == 2019][1]) |>
+  filter(year > 2019, operating_income_usd_bn >= `2019_Income`) |>
+  arrange(year) |>
+  slice(1) |> 
+  ungroup() |> 
+  ggplot(aes(year)) + geom_bar() + labs(x="Recovery Year", y="Count", title="Recovery Year Count by Airline")
 
-The `echo: false` option disables the printing of code (only output is displayed).
+
+financials |> 
+  filter(airline_name != "Riyadh Air") |> 
+  group_by(airline_name) |> 
+  arrange(desc(operating_income_usd_bn)) |> 
+  slice(1) |> 
+  ungroup() |> 
+  ggplot(aes(factor(year))) + geom_bar() + labs(x="Peak Income Year", y="Count", title="Peak Income Year by Airline") +
+  scale_y_continuous(breaks=seq(0,10,by=2))
+
+```
+Finally, the question focuses on two subgroups of the data: region and business model, both of which are addressed in the graphs below. Like with the airlines above, the total income for each region was plotted for each year to see the affects of COVID, and an interesting pattern emerged. For the regions with higher pre-pandemic income (like North America), they also had the lower income in 2020 and then an even higher rise in the years after. Meanwhile other regions, like Latin America, had lower pre-pandemic values and didn't dip as drastically into the negative during COVID but also didn't soar as much afterwards. This process was repeated for business model and a similar pattern emerged (legacy had bigger extremities while the regional model was more consistent over time). 
+
+Additionally, we again calculated the recovery and peak years for each subgroup (though they are displayed in table rather than graph) and they aligned with out previous findings. For every case, 2023 was the recovery year and the peak year occurred between 2023-2026.
+```{r}
+
+financials |> 
+  filter(airline_name != "Riyadh Air") |> 
+  group_by(region, year) |> 
+  mutate(reg_total = sum(operating_income_usd_bn)) |> 
+  ungroup() |> 
+  ggplot(aes(x = year, y = reg_total, color = region)) + 
+  geom_line() +
+  geom_point() + labs(x="Year", y="Total Operating Income (USD in Billions)", 
+                      color="Region", title="Income by Region (2010-2026)")
+
+financials |>
+  filter(airline_name != "Riyadh Air") |> 
+  group_by(region, year) |>
+  mutate(reg_total = sum(operating_income_usd_bn)) |> 
+  ungroup() |> 
+  group_by(region) |> 
+  mutate(`2019_Income` = reg_total[year == 2019][1]) |>
+  filter(year > 2019, reg_total >= `2019_Income`) |>
+  arrange(year) |>
+  slice(1) |> 
+  ungroup() |> 
+  select(Recovery_Year=year, region, Income = operating_income_usd_bn)
+
+financials |> 
+  filter(airline_name != "Riyadh Air") |> 
+  group_by(region, year) |>
+  mutate(reg_total = sum(operating_income_usd_bn)) |> 
+  ungroup() |> 
+  group_by(region) |> 
+  arrange(desc(reg_total)) |> 
+  slice(1) |> 
+  ungroup() |> 
+  arrange(year) |> 
+  select(Peak_Year=year, region, Income = operating_income_usd_bn)
+
+#Business Model-----------
+
+financials |> 
+  filter(airline_name != "Riyadh Air") |> 
+  group_by(business_model, year) |> 
+  mutate(mod_total = sum(operating_income_usd_bn)) |> 
+  ungroup() |> 
+  ggplot(aes(x = year, y = mod_total, color = business_model)) + 
+  geom_line() +
+  geom_point() + labs(x="Year", y="Total Operating Income (USD in Billions)", 
+                      color="Business Model", title="Income by Business Model (2010-2026)")
+
+financials |>
+  filter(airline_name != "Riyadh Air") |> 
+  group_by(business_model, year) |>
+  mutate(mod_total = sum(operating_income_usd_bn)) |> 
+  ungroup() |> 
+  group_by(business_model) |> 
+  mutate(`2019_Income` = mod_total[year == 2019][1]) |>
+  filter(year > 2019, mod_total >= `2019_Income`) |>
+  arrange(year) |>
+  slice(1) |> 
+  ungroup() |> 
+  select(Recovery_Year=year, business_model, Income = operating_income_usd_bn)
+
+financials |> 
+  filter(airline_name != "Riyadh Air") |> 
+  group_by(business_model, year) |>
+  mutate(mod_total = sum(operating_income_usd_bn)) |> 
+  ungroup() |> 
+  group_by(business_model) |> 
+  arrange(desc(mod_total)) |> 
+  slice(1) |> 
+  ungroup() |> 
+  arrange(year) |> 
+  select(Peak_Year=year, business_model, Income = operating_income_usd_bn)
+
+#Region and Business Model
+
+financials |> 
+  filter(airline_name != "Riyadh Air") |> 
+  group_by(region, year, business_model) |> 
+  mutate(reg_total = sum(operating_income_usd_bn)) |> 
+  ungroup() |> 
+  ggplot(aes(x = year, y = reg_total, color = business_model)) +
+  geom_line() + geom_point() +
+  facet_wrap(~region) +
+  labs(
+    x = "Year",
+    y = "Operating Income (USD in Billions)",
+    color = "Business Model",
+    title = "Business Model Income by Region (2010-2026)"
+  )
+```
+To observe some of the possible connection between region and business model, we plotted the total income for each business model by region. Two things immediately stand-out in the graph: the low-cost model experiences more of a drastic dip/recovery in North America than in other regions, and the legacy model showed very little pandemic change in Latin America when compared to the other regions. Thus, there seems to be some regional differences that impact yearly model income between the two variables.
+
+To answer the question concisely: COVID had an impact on all airlines regardless of region and business model, though North American region and Legacy model sufferend the biggest drops in income due to the pandemic. However, they also had the biggest recoveries and peak income following COVID. And for most airlines (especially when grouped by region or model), recovery from the pandemic losses happened in 2023.
+
+#Question 2:
+
+#Question 3:
+
+#Conclusion:
