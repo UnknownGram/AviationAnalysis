@@ -11,10 +11,7 @@ The global aviation industry generates billions of dollars annually for the econ
 
 ## Goals and Questions
 
-Since the data for this topic is so extensive, we created three key questions to guide our analysis and modeling. The questions are as follows:
-1. How much did COVID affect airlines (by region and business model), and how fast did they recover?
-2. Can we predict an airline's operating income using linear regression and XGBoost?
-3. Which aircraft maker and family carries the most order risk?
+Since the data for this topic is so extensive, we created three key questions to guide our analysis and modeling. The questions are as follows: 1. How much did COVID affect airlines (by region and business model), and how fast did they recover? 2. Can we predict an airline's operating income using linear regression and XGBoost? 3. Which aircraft maker and family carries the most order risk?
 
 Since the first question doesn't require any prediction/classification and is more focused on breaking down patterns within the data, this will be the focus of our EDA. For the second question, we will use Linear Regression and XGBoost models to complete a regression prediction. And finally since the third question is a classification problem, we will use a Random Forest model to compare Boeing, Airbus, and COMAC and test whether we can flag years with negative net worth.
 
@@ -51,9 +48,11 @@ financials |>
   labs(x="Year", y="Operating Income (USD in Billions)", title="Average Airline Income (2010-2026)")
 
 ```
+
 To begin the analysis, we began by plotting the Operating Income for each airline for every year in the data, and the graph clearly shows how every single airline decreased going from 2019 to 2020 (due to the Pandemic). In fact, most of the airlines have a negative income since maintenance and other costs were larger than the very little profit being made as most flights were shut down. Since this first graph is rather messy with 29 different airlines, we plotted another that shows the average income for all the airlines per year and it demonstrates a similar sizeable drop from 2019 to 2020 (going from about 1 billion in income to negative 2 billion).
 
 We next wanted to focus on financials after the pandemic and how quickly airlines were able to recover. To do this, we determined the first year that each airline was able to regain an income of equal or greater size to its 2019 value. As seen in the bar graph below, it took 25 of the 29 airlines 3 years to reach this point of recovery. Interestingly, after recovering their losses, several of the airlines continued to increase their income over the next few years. The second bar graph counts the peak year for each airline, and for 24 of them, this peak occurred after the pandemic. So while COVID definitely had a short-term negative impact on airline income, it didn't hinder profits in the long term.
+
 ```{r}
 financials |>
   #Remove Riyadh since it has no pre-pandemic information
@@ -77,9 +76,11 @@ financials |>
   scale_y_continuous(breaks=seq(0,10,by=2))
 
 ```
-Finally, the question focuses on two subgroups of the data: region and business model, both of which are addressed in the graphs below. Like with the airlines above, the total income for each region was plotted for each year to see the affects of COVID, and an interesting pattern emerged. For the regions with higher pre-pandemic income (like North America), they also had the lower income in 2020 and then an even higher rise in the years after. Meanwhile other regions, like Latin America, had lower pre-pandemic values and didn't dip as drastically into the negative during COVID but also didn't soar as much afterwards. This process was repeated for business model and a similar pattern emerged (legacy had bigger extremities while the regional model was more consistent over time). 
+
+Finally, the question focuses on two subgroups of the data: region and business model, both of which are addressed in the graphs below. Like with the airlines above, the total income for each region was plotted for each year to see the affects of COVID, and an interesting pattern emerged. For the regions with higher pre-pandemic income (like North America), they also had the lower income in 2020 and then an even higher rise in the years after. Meanwhile other regions, like Latin America, had lower pre-pandemic values and didn't dip as drastically into the negative during COVID but also didn't soar as much afterwards. This process was repeated for business model and a similar pattern emerged (legacy had bigger extremities while the regional model was more consistent over time).
 
 Additionally, we again calculated the recovery and peak years for each subgroup (though they are displayed in table rather than graph) and they aligned with out previous findings. For every case, 2023 was the recovery year and the peak year occurred between 2023-2026.
+
 ```{r}
 
 financials |> 
@@ -171,11 +172,240 @@ financials |>
     title = "Business Model Income by Region (2010-2026)"
   )
 ```
+
 To observe some of the possible connection between region and business model, we plotted the total income for each business model by region. Two things immediately stand-out in the graph: the low-cost model experiences more of a drastic dip/recovery in North America than in other regions, and the legacy model showed very little pandemic change in Latin America when compared to the other regions. Thus, there seems to be some regional differences that impact yearly model income between the two variables.
 
 To answer the question concisely: COVID had an impact on all airlines regardless of region and business model, though North American region and Legacy model sufferend the biggest drops in income due to the pandemic. However, they also had the biggest recoveries and peak income following COVID. And for most airlines (especially when grouped by region or model), recovery from the pandemic losses happened in 2023.
 
-#Question 2:
+# Question 2: Can we predict an airline's operating income using linear regression and XGBoost?
+
+```{r}
+install.packages("tidymodels") 
+library("tidymodels")
+
+financials = read.csv("/cloud/project/airline_financials.csv") 
+financials
+```
+
+### Looking at Delta operating income
+
+```{r}
+Delta <- financials |> filter(airline_name == "Delta Air Lines") 
+Delta |> ggplot(aes(x = year, y = operating_income_usd_bn)) + geom_line()
+```
+
+### Looking at all operating income
+
+```{r}
+financials |>
+  ggplot(aes(x = year, y = operating_income_usd_bn, color = airline_name)) +
+  geom_line() +
+  geom_point()
+```
+
+### 1. Check for duplicates in airline-names and code
+
+```{r}
+financials |> distinct(airline_name, iata_code) |> count(airline_name) |> filter(n > 1)  # same name, two codes
+financials |> distinct(airline_name, iata_code) |> count(iata_code) |> filter(n > 1)     # same code, two names
+n_distinct(financials$airline_name)  # should be 30
+```
+
+### 2. Check for duplicate airline-years
+
+```{r}
+financials |> count(airline_name, year) |> filter(n > 1)
+```
+
+### 3. Build the full grid and find the absent rows
+
+```{r}
+all_rows <- expand_grid( airline_name = unique(financials$airline_name), year = 2010:2026 )
+
+missing_rows <- anti_join(all_rows, financials, by = c("airline_name", "year")) |> arrange(airline_name, year)
+
+missing_rows 
+nrow(missing_rows) # should be 13 if the file is 510 rows minus 497
+```
+
+#### 1 = present, 0 = missing, one row per airline
+
+```{r}
+missingData <- financials |>
+  count(airline_name, year) |>
+  pivot_wider(names_from = year, values_from = n, values_fill = 0)
+
+print(missingData)
+
+# This part I am doing so data manupulation so that the year before data shows up on the new year data so that the model knows how much they made last year
+
+# I was trying to find the best way to accomplish this in R.
+# When i googled it, the function Transmute popped up
+
+library(tidyverse)
+library(tidymodels)
+
+financials <- read.csv("/cloud/project/airline_financials.csv")
+```
+
+# Prior-year values, matched by year
+
+```{r}
+
+prior <- financials %>%
+  transmute(
+    airline_name,
+    year = year + 1,
+    prev_income = operating_income_usd_bn,
+    prev_passengers = passengers_carried_m
+  )
+
+model_data <- financials %>%
+  left_join(prior, by = c("airline_name", "year")) %>%
+  transmute(
+    airline_name,
+    year,
+    target = operating_income_usd_bn,
+    business_model = factor(business_model),
+    region = factor(region),
+    log_fleet = log(fleet_size_est),  # Doing the log since data is skewed
+    log_passengers = log(passengers_carried_m),
+    load_factor = load_factor_pct,
+    prev_income,
+    prev_passengers,
+    covid_year = year %in% 2020:2021
+  )
+
+model_data
+
+
+# Riyadh Air 2023 has no fleet or passenger data (log of zero gives -Inf), and 2010 has no prior year, so I drop those rows
+model_clean <- model_data %>%
+  mutate(covid_year = as.integer(covid_year)) %>%
+  filter(if_all(where(is.numeric), is.finite)) %>%
+  drop_na()
+
+nrow(model_clean)  # should be 467 
+
+time_metrics <- metric_set(rmse, rsq)
+
+
+
+# Split by airline: 80% of airlines for training, 20% for testing
+# The model is tested on airlines it has never seen
+set.seed(42)
+airline_split <- group_initial_split(model_clean, group = airline_name, prop = 0.8)
+airline_train <- training(airline_split)
+airline_test  <- testing(airline_split)
+                                                                                             
+```
+
+### Cross-validation on the training airlines only
+
+```{r}
+set.seed(42) 
+airline_cv <- group_vfold_cv(airline_train, group = airline_name, v = 5)
+
+xgb_rec <- recipe( target ~ business_model + region + log_fleet + log_passengers + load_factor + prev_income + prev_passengers + covid_year, data = airline_train ) %>% step_dummy(all_nominal_predictors())
+```
+
+### Tune XGBoost on the training airlines only
+
+```{r}
+xgb_spec <- boost_tree( mode = "regression", trees = tune(), tree_depth = tune(), learn_rate = tune(), min_n = tune(), sample_size = tune() ) %>% set_engine("xgboost")
+
+xgb_wf <- workflow() %>% add_recipe(xgb_rec) %>% add_model(xgb_spec)
+
+set.seed(42) 
+xgb_res <- xgb_wf %>% tune_grid(resamples = airline_cv, grid = 30, metrics = time_metrics)
+
+best_xgb <- select_best(xgb_res, metric = "rmse")
+```
+
+### Score both models on the held-out airlines
+
+```{r}
+gb_final <- xgb_wf %>% finalize_workflow(best_xgb) %>% last_fit(airline_split, metrics = time_metrics)
+
+lm_final <- workflow() %>% add_recipe(xgb_rec) %>% add_model(linear_reg()) %>% last_fit(airline_split, metrics = time_metrics)
+
+collect_metrics(xgb_final) 
+collect_metrics(lm_final)
+
+# Looking at Delta's predictions from the 80/20 models 
+xgb_fitted_wf <- extract_workflow(xgb_final) 
+lm_fitted_wf <- extract_workflow(lm_final)
+
+delta_2010_2026 <- model_data %>% filter(airline_name == "Delta Air Lines", year >= 2010, year <= 2026) %>% mutate(covid_year = as.integer(covid_year)) %>% arrange(year)
+```
+
+### Only predict years where all predictors are available (2011-2026)
+
+```{r}
+delta_predictable <- delta_2010_2026 %>%
+  filter(
+    if_all(
+      c(log_fleet, log_passengers, load_factor, prev_income, prev_passengers, covid_year),
+      ~ is.finite(.x) & !is.na(.x)
+    )
+  )
+
+delta_preds <- delta_predictable %>%
+  mutate(
+    `XGBoost Predicted` = predict(xgb_fitted_wf, new_data = delta_predictable)$.pred,
+    `Linear Regression Predicted` = predict(lm_fitted_wf, new_data = delta_predictable)$.pred
+  ) %>%
+  select(year, `XGBoost Predicted`, `Linear Regression Predicted`)
+```
+
+### Checks whether Delta was in the test set or the training set
+
+```{r}
+# Time split: train on 2010-2022 and test on 2023-2026, to see if the model can predict recent years
+train_t <- model_clean %>% filter(year <= 2022)
+test_t  <- model_clean %>% filter(year >= 2023)
+
+set.seed(42)
+train_cv_t <- group_vfold_cv(train_t, group = airline_name, v = 5)
+
+time_rec <- recipe(
+  target ~ business_model + region + log_fleet + log_passengers +
+    load_factor + prev_income + prev_passengers + covid_year,
+  data = train_t
+) %>%
+  step_dummy(all_nominal_predictors())
+
+xgb_wf_t <- workflow() %>%
+  add_recipe(time_rec) %>%
+  add_model(xgb_spec)
+
+set.seed(42)
+xgb_res_t <- xgb_wf_t %>%
+  tune_grid(resamples = train_cv_t, grid = 30, metrics = time_metrics)
+
+best_xgb_t <- select_best(xgb_res_t, metric = "rmse")
+
+xgb_fit_t <- xgb_wf_t %>%
+  finalize_workflow(best_xgb_t) %>%
+  fit(train_t)
+
+xgb_test_t <- test_t %>%
+  mutate(.pred = predict(xgb_fit_t, test_t)$.pred)
+
+time_metrics(xgb_test_t, truth = target, estimate = .pred)
+
+lm_fit_t <- workflow() %>%
+  add_recipe(time_rec) %>%
+  add_model(linear_reg()) %>%
+  fit(train_t)
+
+lm_test_t <- test_t %>%
+  mutate(.pred = predict(lm_fit_t, test_t)$.pred)
+
+time_metrics(lm_test_t, truth = target, estimate = .pred)
+```
+
+On airlines the model had not seen before, XGBoost did better, with an RMSE of 0.49 billion and an R-squared of 84%, compared to 0.64 billion and 74% for linear regression. When I tested on 2023 to 2026, both models did worse, and XGBoost was only slightly better (1.05 vs 1.07 billion). That suggests the relationship between these predictors and operating income may have changed after COVID. I also forgot that XGBoost can't predict values above the highest income it saw in training, which may be why its Delta predictions flatten after 2023
 
 #Question 3:
 
