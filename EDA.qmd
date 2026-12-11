@@ -407,6 +407,184 @@ time_metrics(lm_test_t, truth = target, estimate = .pred)
 
 On airlines the model had not seen before, XGBoost did better, with an RMSE of 0.49 billion and an R-squared of 84%, compared to 0.64 billion and 74% for linear regression. When I tested on 2023 to 2026, both models did worse, and XGBoost was only slightly better (1.05 vs 1.07 billion). That suggests the relationship between these predictors and operating income may have changed after COVID. I also forgot that XGBoost can't predict values above the highest income it saw in training, which may be why its Delta predictions flatten after 2023
 
-#Question 3:
+#Question 3: Which aircraft maker and family carries the most order risk? Compare Boeing, Airbus, and COMAC, and use a random forest to test whether it can flag years with negative net orders?
 
-#Conclusion:
+```{r}
+library("tidymodels")
+library("tidyverse")
+library("ranger")
+
+orders <- read_csv("fleet_orders.csv")
+orders |>
+  filter(orders_net < 0)
+```
+
+```{r}
+#creating a negative net orders variable
+orders <- orders |>
+  mutate(negativeOrders = factor(if_else(orders_net < 0, "Yes", "No"),
+      levels = c("Yes", "No")))  
+  
+orders |>
+  count(manufacturer, negativeOrders)
+  
+#graph for net orders over time by manufacturer
+orders |>
+  filter(manufacturer == "Boeing" |
+           manufacturer == "Airbus" |
+           manufacturer == "COMAC") |>
+  ggplot(aes(x = year, y = orders_net,
+             color = manufacturer)) + geom_line() + geom_point() +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  labs(title = "Net Aircraft Orders by Manufacturer", x = "Year",
+    y = "Net Orders",color = "Manufacturer")
+
+
+```
+
+```{r}
+#graph to compare negative and nonnegative order years
+
+orders |>
+  filter(manufacturer == "Boeing" |
+          manufacturer == "Airbus" |
+           manufacturer == "COMAC") |>
+  ggplot(aes(x = manufacturer, fill = negativeOrders)) +
+  geom_bar(position = "dodge") +
+  labs( title = "Years with Negative or Nonnegative Net Orders by Manufacturer", x = "Manufacturer",
+    y = "Number of Years", fill = "Negative Net Orders")
+
+```
+
+#Data for the first random forest where the outcome is the negative orders
+
+```{r}
+rfData <- orders |>
+  filter(manufacturer == "Boeing" |
+           manufacturer == "Airbus" |
+           manufacturer == "COMAC") |>
+  select(negativeOrders,year,manufacturer,aircraft_family,orders_gross,
+    deliveries,backlog_end_of_year,is_widebody,is_narrowbody,is_regional) |>
+  drop_na()
+
+```
+
+```{r}
+set.seed(123)
+
+split <- initial_split(
+  rfData, prop = 0.8, strata = negativeOrders)
+
+training <- training(split)
+testing <- testing(split)
+
+training |>
+  count(negativeOrders)
+testing |>
+  count(negativeOrders)  
+
+rfModel <- rand_forest() |>
+  set_engine("ranger") |>
+  set_mode("classification")
+
+```
+
+```{r}
+rfRecipe <- recipe(negativeOrders ~ ., training)
+rfWf <- workflow() |>
+  add_model(rfModel) |>
+  add_recipe(rfRecipe)
+
+rfFit <- rfWf |>
+  fit(training)
+
+testing$pred <- predict(rfFit, testing)$.pred_class
+
+
+testing |>
+  metrics(negativeOrders, pred)
+```
+
+The random forest predicting the outcome for negative orders has an accuracy score 93.8%. The kap score is at 0 meaning the random forest did no better than guessing. This led us to to look at another sign of order risk: years a manufacturers net orders fell below its deliveries.
+
+```{r}
+orders <- orders |>
+  mutate(riskYear = factor(if_else(orders_net < deliveries, "Yes", "No"),
+     levels = c("Yes", "No")))
+
+orders |>
+  filter(manufacturer == "Boeing" |
+           manufacturer == "Airbus" |
+           manufacturer == "COMAC") |>
+  count(manufacturer, riskYear)
+
+
+```
+
+```{r}
+orders |>
+  filter(manufacturer == "Boeing" |
+           manufacturer == "Airbus" |
+           manufacturer == "COMAC") |>
+  ggplot(aes(x = manufacturer, fill = riskYear)) +
+  geom_bar(position = "dodge") +
+  labs(title = "Net Orders Below Deliveries by Manufacturer",
+       x = "Aircraft Manufacturer", y = "Number of Years", fill = "Risk Year")
+```
+
+```{r}
+rfData2 <- orders |>
+  filter(manufacturer == "Boeing" |
+           manufacturer == "Airbus" |
+           manufacturer == "COMAC") |>
+  filter(year <= 2026) |>
+  group_by(manufacturer, aircraft_family) |>
+  arrange(year, .by_group = TRUE) |>
+  mutate(Net = lag(orders_net), Deliveries = lag(deliveries),
+        Backlog = lag(backlog_end_of_year), 
+        orderRatio = lag(orders_net / pmax(deliveries, 1))) |>
+  ungroup() |>
+  select(year,riskYear, manufacturer, aircraft_family, is_widebody,
+        Net, Deliveries, Backlog, orderRatio ) |>
+  drop_na()
+```
+
+```{r}
+rfData2 |>
+  count(riskYear)
+set.seed(123)
+
+training2 <- rfData2 |>
+  filter(year <= 2019) |>
+  select(-year)
+
+testing2 <- rfData2 |>
+  filter(year >= 2020)
+```
+
+```{r}
+rfModel2 <- rand_forest() |>
+  set_engine("ranger", importance = "impurity") |>
+  set_mode("classification")
+
+rfRecipe2 <- recipe(riskYear ~ ., training2)
+
+rfWf2 <- workflow() |>
+  add_model(rfModel2) |>
+  add_recipe(rfRecipe2)
+
+rfFit2 <- rfWf2 |>
+  fit(training2)
+
+testing2$pred <- predict(rfFit2, testing2)$.pred_class
+
+testing2 |>
+  metrics(riskYear, pred)
+
+```
+
+This random forest model was trained on years 2019 and earlier and tested on the years 2020 onward. This random forest reached an accuracy of 88.6% with a kap score of 0.6, indicating the model did provide meaningful results better than just random guessing.
+
+## Conclusion
+
+For our first question, the EDA indicated that COVID had an impact on all airlines regardless or region and business model. Although North America and Legacy suffered the biggest drops in income due to COVID, they also had the strongest recoveries and had the highest peak of income as well. For our second question, XGBoost performed better than linear regression with an R-squared of 84% compared with 74%. When both models were trained on 2010-2022 years and tested on 2023-2026 years, both models did noticeable worse. This suggest that COVID might of changed the relationship between predictors and operating income. For our third question, Boeing carries the most order risk of three manufacturers. The Boeing 737 was the only aircraft family with negative net orders, in the years 2019 and 2020.Boeing also had the most years in which net orders fell below deliveries. Overall, this project indicated that the aviation industry was sensitive to unexpected events such as COVID.

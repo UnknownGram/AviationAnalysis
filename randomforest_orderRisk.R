@@ -155,11 +155,12 @@ rfData2 <- orders |>
   filter(year <= 2026) |>
   group_by(manufacturer, aircraft_family) |>
   arrange(year, .by_group = TRUE) |>
-  mutate(lagNet = lag(orders_net), lagDeliveries = lag(deliveries),
-         lagBacklog = lag(backlog_end_of_year)) |>
+  mutate(Net = lag(orders_net), Deliveries = lag(deliveries),
+        Backlog = lag(backlog_end_of_year), 
+        orderRatio = lag(orders_net / pmax(deliveries, 1))) |>
   ungroup() |>
   select(year,riskYear, manufacturer, aircraft_family, is_widebody,
-         lagNet, lagDeliveries, lagBacklog) |>
+        Net, Deliveries, Backlog, orderRatio ) |>
   drop_na()
 
 
